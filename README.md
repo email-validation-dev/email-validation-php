@@ -2,20 +2,36 @@
 
 Official PHP client for the [email-validation.org](https://email-validation.org) API: validate single addresses,
 read credits, usage and service status, run bulk jobs and verify webhook signatures. Typed results (readonly
-classes), typed exceptions, automatic retries. PHP 8.1+, no dependencies beyond ext-curl and ext-json (tested on
+properties), typed exceptions, automatic retries. PHP 8.1+, no dependencies beyond ext-curl and ext-json (tested on
 PHP 8.5).
 
 Documentation: https://email-validation.org/docs/sdks/php/
 
 ## Install
 
+In a terminal (on Windows: PowerShell), make a project folder, then add the SDK with
+[Composer](https://getcomposer.org/), which creates the project's `composer.json`:
+
 ```bash
+mkdir ev-quickstart
+cd ev-quickstart
 composer require email-validation/sdk
 ```
 
 Requires PHP 8.1 or later with the `curl` and `json` extensions (both are part of most PHP builds).
 
+On Windows, PHP from windows.php.net ships with the `curl` extension turned off and no list of trusted certificates.
+In PHP's `php.ini` (copy `php.ini-development` to `php.ini` in PHP's folder if there is none), remove the `;` before
+`extension=curl` and `extension=openssl`, save [cacert.pem](https://curl.se/docs/caextract.html) in PHP's folder and
+point `curl.cainfo` at it, for example `curl.cainfo = "C:\php\cacert.pem"`. Without the first, Composer stops
+with `requires ext-curl`; without the second, every call fails with `The API could not be reached.`, and the cause behind
+it is `cURL error 60` (`$e->getPrevious()?->getPrevious()?->getMessage()` shows it). To mend it, set `curl.cainfo` as
+above and start the program again: `php --ini` names the `php.ini` that PHP reads. Check with `php -m`: the list
+shows `curl`.
+
 ## Quick start
+
+Save this as `index.php` in the folder:
 
 ```php
 <?php
@@ -28,6 +44,27 @@ $client = new Client(apiKey: (string) getenv('EV_API_KEY'));
 
 $result = $client->validate('accepted@sandbox.email-validation.org'); // free test address
 echo $result->status, ' ', $result->reason, ' ', $result->action, PHP_EOL; // valid accepted send
+```
+
+Create a key under [API keys](https://email-validation.org/app/api-keys/)
+([quickstart step 1](https://email-validation.org/docs/quickstart/#key)). The code reads it from the `EV_API_KEY`
+environment variable. In the same terminal, run the line for your system, paste the key and press Enter (the key does
+not show). In Command Prompt (cmd.exe), run `set /p EV_API_KEY=` instead and paste the key: Command Prompt shows it as
+you paste, so run `cls` afterwards to clear the screen.
+
+```bash
+# bash or zsh
+read -rs EV_API_KEY && export EV_API_KEY
+```
+
+```powershell
+# Windows PowerShell 5.1 and PowerShell 7 (this window only)
+$env:EV_API_KEY = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password
+```
+
+Then run it in the same terminal:
+```bash
+php index.php
 ```
 
 Every result has one of five statuses: `valid`, `invalid`, `catch_all`, `unknown` or `disposable`. Keep the key on the
@@ -54,11 +91,11 @@ $patient = $client->withTimeout(120.0); // the same client with another timeout,
 
 | Option | Default | Meaning |
 |---|---|---|
-| `apiKey` | required | your API key (`ev_live_…`), without whitespace |
+| `apiKey` | required | your API key (`ev_live_…`), visible ASCII characters only (no whitespace) |
 | `baseUrl` | `https://api.email-validation.org` | `Vocabulary::EU_BASE_URL` (`https://api-eu.email-validation.org`) for EU data residency: the same API, validated and stored in the EU (https://email-validation.org/docs/eu-data-residency/) |
-| `timeout` | `30.0` | seconds per attempt, positive. For JSON calls it bounds the whole attempt (connect, send, the full answer). For transfers (a file upload, `results()`, `resultsStream()`, `download()`) it is an idle timeout: the attempt fails when connecting takes longer, or when no byte is sent or received for that long; there is no total cap, so a slow but progressing 100 MB transfer is never cut |
+| `timeout` | `30.0` | seconds per attempt, positive. For JSON calls it bounds the whole attempt (connect, send, the full answer); a `bulk->create(emails: …)` list gets the time to send up to 4 MiB of it at 128 KiB/s on top (at most 32 s more). For transfers (a file upload, `results()`, `resultsStream()`, `download()`) it is an idle timeout: the attempt fails when connecting takes longer, or when no byte is sent or received for that long; there is no total cap, so a slow but progressing 100 MB transfer is never cut |
 | `maxRetries` | `2` | retries after the first attempt (negative values count as 0) |
-| `maxRetryWait` | `10.0` | longest single wait before a retry the client accepts, in seconds |
+| `maxRetryWait` | `10.0` | the longest single wait before a retry that the client accepts, in seconds |
 | `transport` | `CurlTransport` | the HTTP client (see "Bring your own HTTP client") |
 
 `withTimeout(float $timeout): Client` is the per-call timeout (`request_timeout` in the other SDKs): a cheap copy of
@@ -74,7 +111,7 @@ own. Use it for one call (`$client->withTimeout(5.0)->credits()`) or keep it for
 |---|---|
 | `email` | the address, sent as is |
 | `ipAddress` | the sign-up IP address, for fraud signals |
-| `timeout` | seconds the service may spend on the check, 5 to 15 (server default 15); keep the client `timeout` a few seconds above it |
+| `timeout` | seconds the service may spend on the check, 5 to 15 (server default 10); keep the client `timeout` a few seconds above it |
 | `fresh` | `true` checks again even when the address was checked in the last 12 months (by default such a check's definite result may be returned; `processedAt` is when the answer was produced) |
 
 ```php
@@ -102,7 +139,7 @@ The `ValidationResult` has the API's fields as camelCase readonly properties: `e
   `valid` with the action `remove` (reason `spamtrap` / `complainer`). Compare them with the constants of `Status`,
   `Reason`, `Action` and `SmtpProvider`.
 - A check costs 1 credit (`creditsUsed`); `unknown` results, malformed addresses and sandbox addresses are free.
-- Sandbox addresses `<reason>@sandbox.email-validation.org` answer that reason for free:
+- Sandbox addresses `<reason>@sandbox.email-validation.org` return that reason and cost no credits:
   `Vocabulary::sandboxAddress(Reason::CATCH_ALL)`.
 - Values the API adds after this SDK was released (a new reason, provider, job status or count) are kept as plain
   strings: decoding never fails on them.
@@ -122,11 +159,11 @@ foreach ($credits->lots as $lot) {
     echo $lot->remaining, ' expire at ', $lot->expiresAt, PHP_EOL; // soonest-expiring first
 }
 
-$usage = $client->usage(from: '2026-10-01', to: '2026-10-20'); // by day (default)
+$usage = $client->usage(from: '2026-12-01', to: '2026-12-20'); // by day (default), in the last 90 days
 foreach ($usage->days() as $day) {
     echo $day->date, ': ', $day->creditsUsed, PHP_EOL;
 }
-$byKey = $client->usage(from: '2026-10-01', to: '2026-10-20', groupBy: 'key');
+$byKey = $client->usage(from: '2026-12-01', to: '2026-12-20', groupBy: 'key');
 foreach ($byKey->keys() as $key) {
     echo $key->name ?? '(deleted key)', ': ', $key->creditsUsed, PHP_EOL;
 }
@@ -147,6 +184,9 @@ echo $status->status, ' ', $status->components->api, PHP_EOL; // operational | d
 
 Bulk jobs need a key with the `bulk` scope.
 
+Each block below creates exactly one job and follows that job's id: copy one of them, not several (every `create`
+is a new job, and a job that starts uses credits).
+
 ```php
 <?php
 
@@ -155,50 +195,90 @@ use EmailValidation\Model\BulkJob;
 
 $client = new Client(apiKey: (string) getenv('EV_API_KEY'));
 
-// from a list (sent as JSON, up to 100,000 addresses) …
+// from a list (sent as JSON, up to 100,000 addresses)
 $job = $client->bulk->create(emails: [
     'accepted@sandbox.email-validation.org',
     'no_mailbox@sandbox.email-validation.org',
 ]);
-
-// … or from a file (CSV, or one address per line; up to 100 MB): a path, a stream or the contents as a string
-$job = $client->bulk->create(file: new SplFileInfo('list.csv'), column: 'email', hasHeader: true);
-$job = $client->bulk->create(file: fopen('list.csv', 'rb'), column: 'email', hasHeader: true);
-
-// created with start: false, a job waits in `ready`: start it before waiting
-$draft = $client->bulk->create(emails: ['accepted@sandbox.email-validation.org'], start: false);
-$client->bulk->start($draft->id);
 
 $job = $client->bulk->wait($job->id, onProgress: function (BulkJob $job): void {
     echo $job->status, ' ', $job->processed, '/', $job->uniqueEmails ?? '?', PHP_EOL;
 });
 
 if ($job->status === 'completed') {
-    $bytes = $client->bulk->download($job->id, 'results.csv'); // into a file, resumed if interrupted
+    $bytes = $client->bulk->download($job->id, "results-{$job->id}.csv"); // into a file, resumed if interrupted
     $csv = $client->bulk->results($job->id, filter: ['valid', 'catch_all']); // or the whole CSV as a string
     $part = $client->bulk->results($job->id, range: 'bytes=0-1048575'); // or one part of it
-} elseif ($job->isStuckReady()) {
-    echo 'Could not start: ', $job->errorCode, PHP_EOL; // e.g. insufficient_credits: buy credits, then start()
+} else {
+    // failed, cancelled or expired; or still ready: it could not start, e.g. insufficient_credits (buy credits, then
+    // $client->bulk->start($job->id))
+    throw new RuntimeException("job {$job->id}: {$job->status} (" . ($job->errorCode ?? '-') . ')');
 }
+```
+
+Or from a file (CSV, or one address per line; up to 100 MB): a path (`SplFileInfo`), a stream (`fopen(…, 'rb')`) or
+the contents as a string; then fetch the results as above:
+
+```php
+<?php
+
+use EmailValidation\Client;
+
+$client = new Client(apiKey: (string) getenv('EV_API_KEY'));
+
+$job = $client->bulk->create(file: new SplFileInfo('list.csv'), column: 'email', hasHeader: true);
+$job = $client->bulk->wait($job->id);
+echo $job->status, PHP_EOL;
+```
+
+This is your own list: the job starts by itself and spends credits, at most one for each address.
+
+Created with `start: false`, a job is analyzed first and then waits in `ready` until you start it: call `start()` once
+it is `ready` (a start while it is still `analyzing` answers `409`), then `wait()`:
+
+```php
+<?php
+
+use EmailValidation\Client;
+
+$client = new Client(apiKey: (string) getenv('EV_API_KEY'));
+
+$draft = $client->bulk->create(emails: ['accepted@sandbox.email-validation.org'], start: false);
+
+// start: false: the job is analyzed first, and a start before it is ready answers 409. Poll until it is ready.
+$deadline = time() + 600;
+while ($draft->status === 'analyzing' && time() < $deadline) {
+    sleep(5);
+    $draft = $client->bulk->get($draft->id);
+}
+if ($draft->status !== 'ready') {
+    throw new RuntimeException("not ready: {$draft->status}"); // still analyzing at the deadline, or failed
+}
+
+echo $draft->uniqueEmails, ' addresses to check', PHP_EOL; // review the job here before you start it
+$client->bulk->start($draft->id);
+$job = $client->bulk->wait($draft->id);
+echo $job->status, PHP_EOL;
 ```
 
 | Method | Request |
 |---|---|
-| `create(?array $emails = null, $file = null, string $contentType = 'text/csv', int\|string\|null $column = null, ?bool $hasHeader = null, ?bool $start = null, ?string $webhookEndpointId = null): BulkJob` | `POST /v1/bulk` |
+| `create(?array $emails = null, $file = null, string $contentType = 'text/csv', int\|string\|null $column = null, ?bool $hasHeader = null, ?bool $start = null, ?string $webhookEndpointId = null, ?string $idempotencyKey = null): BulkJob` | `POST /v1/bulk` |
 | `get(string $jobId): BulkJob` | `GET /v1/bulk/{id}` |
 | `start(string $jobId): BulkJob` | `POST /v1/bulk/{id}/start` (credits are held now) |
 | `cancel(string $jobId): BulkJob` | `DELETE /v1/bulk/{id}` (unused credits are returned) |
 | `wait(string $jobId, float $interval = 5.0, ?float $timeout = null, ?callable $onProgress = null): BulkJob` | polls `get()` |
 | `results(string $jobId, string\|array\|null $filter = null, ?string $columns = null, ?bool $escapeFormulas = null, ?string $range = null): string` | `GET /v1/bulk/{id}/results`, the whole CSV |
 | `resultsStream(…same arguments…)`: a stream resource | the same download as a readable stream |
-| `download(string $jobId, string\|SplFileInfo $path, bool $resume = true, string\|array\|null $filter = null, ?string $columns = null, ?bool $escapeFormulas = null): int` | the same download written into a file; returns its size |
+| `download(string $jobId, string\|SplFileInfo $path, bool $resume = true, string\|array\|null $filter = null, ?string $columns = null, ?bool $escapeFormulas = null): int` | the same download written into a file (through its partial file, then moved onto `path`); returns its size |
 
 - `create()`: pass exactly one of `emails` (a list of strings; one address as a plain string is a `TypeError`) and
   `file`: a path as `new SplFileInfo('list.csv')`, a readable stream, or the file's contents as a string (a string is
   always content, never a path). A stream is read to its end because the API needs a known length and a retry sends
   the same bytes; the upload is sent with `Content-Length`. `contentType` is `text/csv` or `text/plain`. `column` is
   the address column (1 to 512, or a header name). `start: false` creates the job in `ready` without starting it.
-  `webhookEndpointId` notifies a webhook endpoint when the job ends.
+  `webhookEndpointId` notifies a webhook endpoint when the job ends. `idempotencyKey` keeps a list from being checked
+  twice (see [Retries, timeouts and cancellation](#retries-timeouts-and-cancellation)).
 - `wait()` returns once the job is `completed`, `failed`, `cancelled` or `expired`, or once it is `ready` with an
   `errorCode` (its start was refused, for example `insufficient_credits`: buy credits, then call `start()`). Check
   `$job->status` before downloading results. `interval` is at least 1 second. With `timeout`, a
@@ -206,9 +286,9 @@ if ($job->status === 'completed') {
   deadline. A job created with `start: false` waits in `ready` until you call `start()`, so call `start()` before
   `wait()`.
 - `results()`: `filter` is `all` (default), one status, or a non-empty list of statuses (`all` never inside a list;
-  the former names `spamtrap`, `abuse`, `do_not_mail` and `risky` are refused: use `['catch_all', 'disposable']` for
-  what `risky` meant). `columns` is `original` (default) or `email_only`; `escapeFormulas` (server default true)
-  prefixes cells starting with `= + - @` with `'`. The CSV bytes come back unchanged. A bad `filter` throws
+  a name that is not one of the five statuses is refused; for example `['catch_all', 'disposable']` gives both).
+  `columns` is `original` (default) or `email_only`; `escapeFormulas` (server default true) prefixes cells starting with
+  `= + - @` with `'`. The CSV bytes come back unchanged. A bad `filter` throws
   `\InvalidArgumentException` before anything is sent.
 - `resultsStream()` returns the CSV as a readable stream positioned at its start (spooled to `php://temp`: memory up
   to 2 MB, then a temporary file). Copy it and close it:
@@ -223,15 +303,26 @@ if ($job->status === 'completed') {
   fclose($out);
   ```
 
-- `range` (for example `bytes=0-1048575`) fetches one part of the file. It needs filter `all` (or one status with
-  `escapeFormulas: false`) and columns `original`; any other shape throws `InvalidRequestException` instead of
+- `range` (for example `bytes=0-1048575`) fetches one part of the file. It needs filter `all` (or `valid`, `invalid` or
+  `unknown` alone with `escapeFormulas: false`) and columns `original`; any other shape throws `InvalidRequestException` instead of
   returning the whole file, so appended parts never duplicate data. The built-in transport refuses such an answer as
   soon as it starts, without reading the file it would have sent.
-- `download()` writes the CSV straight into the file (never held in memory). With `resume` (the default) and a
-  non-empty file at `path`, only the missing end is fetched and appended, and a file that is already complete is
-  left as it is; resuming needs the same shapes as `range` (otherwise `\InvalidArgumentException`, or
-  `resume: false` to start over). A failure while downloading leaves the partial file in place: call `download()`
-  again to resume.
+- `download()` streams the CSV (never held in memory) into the job's own partial file beside `path`,
+  `<path>.<job id>.<shape>.part` (the shape is `<filter>-<columns>-<escaping>`, so `results.csv` becomes
+  `results.csv.job_….all-original-escaped.part`), and moves it onto `path` once it is complete. A file already at
+  `path` is replaced only then, and left exactly as it was if the call fails: it is never read, resumed or returned,
+  so the same path can be reused for every job. With `resume` (the default) the call continues that job's partial
+  file of the same shape (`Range: bytes=<size>-`), never the file at `path`; resuming needs the same shapes as
+  `range`, and any other shape (or `resume: false`) starts from byte 0. A failure while downloading keeps the partial
+  file (a shape that cannot be resumed deletes it): call `download()` again to resume. A second call after success
+  downloads the file again. A partial answer that does not continue the partial file throws
+  `EmailValidationException` (`unexpected_response`, "The partial download does not match the result file."); call
+  again with `resume: false` to start over. Run one download per path at a time: two downloads of the same job
+  to the same `path` share one partial file. A symbolic link at `path` is followed (its target is replaced), and the
+  file keeps its permissions (not on Windows). A directory or other non-file at `path` is refused before any request
+  (`\RuntimeException`). The partial file is readable only by its owner (so is a new file at `path`), and a symbolic
+  link or other non-file at its name is refused before any request (`\RuntimeException`). Leftover `*.part` files of
+  other jobs or options beside `path` can be deleted.
 - Job ids are checked before anything is sent: a value that is not `job_` followed by 22 letters and digits throws
   `InvalidRequestException` (status 0).
 - `BulkJob` has the API's fields as camelCase readonly properties (`id`, `status`, `filename`, `totalRows`,
@@ -269,7 +360,7 @@ Branch on the class or on `errorCode`, never on the message (it is for people an
 | `ConnectionException` | no answer: network failure (`connection_error`), attempt timeout or `bulk->wait()` deadline (`timeout`) |
 | `EmailValidationException` itself | a 2xx answer that is not JSON (or not the expected shape): `unexpected_response` |
 
-Mistakes in the arguments (an empty key, a base URL that is not http(s), both `emails` and `file`, a bad `filter` …)
+Mistakes in the arguments (an empty key, a base URL that is not https (plain http only to `localhost`, `127.0.0.1` or `[::1]`), both `emails` and `file`, a bad `filter` …)
 throw PHP's `\InvalidArgumentException` before anything is sent. Webhook checks throw
 `WebhookVerificationException`, which is not part of this family.
 
@@ -305,18 +396,39 @@ the request body or the checked address.
 
 ## Retries, timeouts and cancellation
 
-- Answers `429` and `503` are never charged, so they are retried for every request, POST included, waiting
-  `Retry-After` seconds when the answer has one (otherwise exponential backoff with jitter: 0.25 to 0.5 s, then 0.5
-  to 1 s, 1 to 2 s, up to 4 to 8 s), up to `maxRetries` times. If the wait would be longer than `maxRetryWait`, the
-  error is thrown at once.
+- The API's answers `429` and `503` are never charged, so they are retried for every request, POST included, waiting
+  `Retry-After` seconds when the answer has one (otherwise exponential backoff with jitter: 0.25 to 0.5 s, then 0.5 to 1
+  s, 1 to 2 s, up to 4 to 8 s), up to `maxRetries` times. If the wait would be longer than `maxRetryWait`, the error is
+  thrown at once.
+- A `429` or `503` of something in between (a proxy, a gateway) does not say whether the API got the request: after it
+  only a read, and a list with its `Idempotency-Key`, are sent again. A check sent twice could be charged twice.
+  Starting a list again yourself is safe: a list that has begun is returned as it is and charged once, so do not cancel
+  it because of such an answer.
+- Results are taken only from an answer that says `text/csv`. A web page in its place (a company proxy, the sign-in page
+  of a hotel network) is an error that names the status and the type, and an older results file stays as it was. If you
+  put an HTTP client of your own into the SDK, it has to pass the answer's `Content-Type` on: without it, results are
+  refused.
 - `key_daily_cap` (429) is not retried: the key's daily cap resets the next day.
-- A network failure or timeout is retried only for reads (GET). A validation, a bulk upload, start or cancel that
-  reached the service may already have been charged or applied, so it is never sent again after no answer. The
-  built-in transport sends every such request on a fresh connection that is closed afterwards, so cURL cannot resend
-  it by itself either (version 1.0.0 reused connections, and cURL could send such a request a second time when a
-  reused connection broke before the answer). Each validation therefore opens its own connection (one TCP and TLS
-  handshake, also in a long-lived worker); reads (GET) reuse a kept-alive one.
-- A download that already wrote bytes into its file is not retried: call `download()` again to resume.
+- A network failure or timeout is retried only for reads (GET) and `bulk->create()`. A validation, a bulk start or
+  cancel that reached the service may already have been charged or applied, so it is never sent again after no answer.
+  The built-in transport sends every request on a fresh connection that is closed afterwards, so cURL cannot resend it
+  by itself either (version 1.0.0 reused connections, and cURL could send such a request a second time when a reused
+  connection broke before the answer). Each request therefore opens its own connection (one TCP and TLS handshake, also
+  in a long-lived worker).
+- `bulk->create()` sends an `Idempotency-Key`, the same on every attempt of one call, so a list whose answer was lost
+  is sent again and still makes one job, charged once. That key is random and ends with the call. **If your program
+  may run twice** (a cron job, a queue, a restart), pass your own `idempotencyKey`, the same for the same list, such
+  as the SHA-256 of the file: within 24 hours the API answers with the first job, also when that one failed or was
+  canceled. The API does not compare the content: another list of the same size under the same key gets the first job.
+  The same key with another size, type or option is a `ConflictException`. A conflict with a `Retry-After` means the
+  first upload is still being stored: look for its job before you send the list without that key.
+- A `bulk->create()` that still ends in a `timeout` or `connection_error` may have created the job: the service can
+  receive the whole list after the SDK stopped waiting, and unless you passed `start: false` that job runs and is
+  charged. Call it again with the same key of your own. Without one, before you upload the list again, look for the
+  job under **Bulk lists** in the dashboard (jobs created through the API are listed there too, as "Untitled list"
+  with their upload time). A webhook cannot tell you: a job created through the API sends `bulk.completed` /
+  `bulk.failed` only to the endpoint you passed as `webhookEndpointId`, and only when the job ends.
+- A download that already wrote bytes into its partial file is not retried: call `download()` again to resume.
 - Nothing else is retried (400 to 428, 500, 502, 504 …).
 - `timeout` bounds each attempt, not the whole call: the whole attempt for JSON calls, an idle timeout (no byte for
   that long) for uploads and results downloads. cURL counts an upload's bytes when the system takes them, not when
@@ -370,7 +482,7 @@ http_response_code(204); // answer 2xx quickly; do slow work later
   `The webhook body is not JSON.` (also for a JSON value that is not an object).
 - `WebhookEvent`: `type` (`bulk.completed`, `bulk.failed`, `credits.low`, `credits.expiring`, `webhook.test`, or a
   newer one), `timestamp` and `data` (an array with the API's field names). Any signed JSON object is returned: a
-  missing `type` or `timestamp` reads as null.
+  missing `type` or `timestamp` reads as `''` (an empty string, never null).
 - `Webhook::sign(string $msgId, int $timestamp, string $payload, string $secret): string` returns the
   `webhook-signature` value (`v1,<base64>`), to test your endpoint locally.
 
@@ -407,7 +519,7 @@ request other than a GET on a fresh connection, and applies the timeouts above (
 `$request->timeout` is a whole-attempt or an idle bound). Pass cURL options (a proxy, a CA bundle) to it, or replace
 it entirely (tests, another HTTP client). Options the transport manages itself (method, URL, headers, body, ranges,
 redirects, timeouts, callbacks) and `CURLOPT_VERBOSE` (it would print the API key to stderr) are refused with an
-`InvalidArgumentException`; where it sets an option on a request (header routing, connection reuse, a transfer's
+`InvalidArgumentException` when the transport is made, and so is an option that this server's cURL does not accept; where it sets an option on a request (header routing, connection reuse, a transfer's
 idle timers), its value wins over yours:
 
 ```php
@@ -437,13 +549,14 @@ final class MyTransport implements TransportInterface
     }
 }
 
-$test = new Client(apiKey: 'ev_live_test', transport: new MyTransport());
+$test = new Client(apiKey: 'test-key', transport: new MyTransport());
 ```
 
 A transport returns every answer (any status) and throws `TransportException` only when no HTTP answer arrived
 (flagged as a timeout when the attempt timed out); the client applies the retry rules and error mapping. It may
-write a 2xx body (a 206 for a range request) to `$request->sink` when one is set and then return an empty body, as
-the built-in transport does for `download()`; otherwise the client copies the returned body. A `Request` keeps its
+write a 2xx body (for a range request, only a 206 whose `Content-Range` starts where the range starts) to
+`$request->sink` when one is set and then return an empty body, as the built-in transport does for `download()`;
+otherwise the client copies the returned body. A `Request` keeps its
 headers (they carry the key) and body (it carries the address) out of `var_dump()`, `print_r()`, `var_export()` and
 `json_encode()`; read them with `headers()` and `body()`.
 
@@ -483,7 +596,8 @@ final class GuzzleTransport implements TransportInterface
                 'allow_redirects' => false,
                 'http_errors' => false,
                 'connect_timeout' => $request->timeout,
-                'timeout' => $request->transfer ? 0 : $request->timeout,
+                // a JSON body (a bulk list) gets the time to send up to 4 MiB of it at 128 KiB/s on top
+                'timeout' => $request->transfer ? 0 : $request->timeout + min(strlen($request->body() ?? ''), 4_194_304) / 131_072,
                 'curl' => $curl,
             ]);
         } catch (GuzzleException $e) {
@@ -507,4 +621,4 @@ from PHP 8.2). The SDK writes nothing to output and has no telemetry.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/email-validation-dev/email-validation-php/blob/main/LICENSE).

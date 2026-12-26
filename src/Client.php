@@ -20,17 +20,18 @@ use EmailValidation\Model\ValidationResult;
  *     $client = new Client(apiKey: getenv('EV_API_KEY'));
  *     $result = $client->validate('accepted@sandbox.email-validation.org');
  *
- * Retries: answers 429 (rate limited) and 503 (temporarily unavailable) are never charged, so they are retried with
+ * Retries: our answers 429 (rate limited) and 503 (temporarily unavailable) are never charged, so they are retried with
  * backoff (honouring `Retry-After`) up to `maxRetries` times, unless the requested wait is longer than
- * `maxRetryWait` seconds. Network failures and timeouts are retried only for reads (GET), because a check that reached
- * the service may already have been charged.
+ * `maxRetryWait` seconds. Network failures and timeouts are retried only for reads (GET) and for `bulk->create()`, whose
+ * `Idempotency-Key` makes a second upload the first job: another call that reached the service may already have been
+ * charged.
  *
  * Construct it once and reuse it. The API key never appears in `var_dump()`, `print_r()`, `var_export()`,
  * `json_encode()` output or in an exception.
  */
 final class Client
 {
-    public const SDK_VERSION = '1.1.0';
+    public const SDK_VERSION = '1.2.1';
 
     /** Bulk jobs: `create`, `get`, `start`, `cancel`, `results`, `resultsStream`, `download`, `wait`. */
     public readonly BulkJobs $bulk;
@@ -51,8 +52,8 @@ final class Client
      * @param (callable(float): void)|null $sleep      replaces the real wait between retries and polls (tests)
      * @param (callable(): float)|null   $clock        replaces the current Unix time, used for `Retry-After` dates (tests)
      *
-     * @throws \InvalidArgumentException when the key is empty or contains whitespace, the base URL is not http(s) or
-     *                                   the timeout is not positive
+     * @throws \InvalidArgumentException when the key is empty or holds anything but visible ASCII characters, the base
+     *                                   URL is not http(s) or the timeout is not positive
      */
     public function __construct(
         #[\SensitiveParameter] string $apiKey,
@@ -64,12 +65,18 @@ final class Client
         ?callable $sleep = null,
         ?callable $clock = null,
     ) {
-        if (preg_match('/^\S+\z/u', $apiKey) !== 1) {
-            throw new \InvalidArgumentException('apiKey is required (a non-empty key without whitespace).');
+        if (preg_match('/^[!-~]+\z/', $apiKey) !== 1) {
+            throw new \InvalidArgumentException('apiKey is required (visible ASCII characters, without whitespace).');
         }
-        $url = rtrim($baseUrl ?? Vocabulary::DEFAULT_BASE_URL, '/');
-        if (preg_match('#^https?://#', $url) !== 1) {
-            throw new \InvalidArgumentException('baseUrl must be an http:// or https:// URL.');
+        $raw = $baseUrl ?? Vocabulary::DEFAULT_BASE_URL;
+        $url = rtrim($raw, '/');
+        // plain http only to this machine: anywhere else the key would cross the network in clear; and the URL must
+        // name a host (https:///v1 would otherwise give every call the host v1)
+        if (
+            preg_match('#^(?:https://|http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?(?:/|\z))#', $url) !== 1
+            || !self::namesHost($raw)
+        ) {
+            throw new \InvalidArgumentException('baseUrl must be an https:// URL (plain http:// only to localhost).');
         }
         self::checkTimeout($timeout);
         $this->engine = new Engine(
@@ -112,6 +119,34 @@ final class Client
         $this->bulk = new BulkJobs($engine); // @phpstan-ignore property.readOnlyAssignNotInConstructor
     }
 
+    /**
+     * Whether a base URL names a host: the authority (after `://`, up to the first `/`, `\`, `?` or `#`)
+     * without its user info and port, or the inside of its `[...]`, percent-decoded, must hold a byte other than `.`
+     * and `:`, and no space or control character.
+     */
+    private static function namesHost(string $url): bool
+    {
+        $rest = substr($url, (int) strpos($url, '://') + 3);
+        $authority = substr($rest, 0, strcspn($rest, '/\\?#'));
+        $at = strrpos($authority, '@');
+        $host = $at === false ? $authority : substr($authority, $at + 1);
+        if (str_starts_with($host, '[')) {
+            $end = strpos($host, ']');
+            if ($end === false) {
+                return false;
+            }
+            $host = substr($host, 1, $end - 1);
+        } else {
+            $host = explode(':', $host, 2)[0];
+        }
+        if (preg_match('/%(?![0-9A-Fa-f]{2})/', $host) === 1) {
+            return false;
+        }
+        $bytes = rawurldecode($host);
+
+        return trim($bytes, '.:') !== '' && preg_match('/[\x00-\x20\x7f]/', $bytes) !== 1;
+    }
+
     private static function checkTimeout(float $timeout): void
     {
         if (!is_finite($timeout) || $timeout <= 0) {
@@ -125,7 +160,7 @@ final class Client
      *
      * @param string      $email     sent as is
      * @param string|null $ipAddress the sign-up IP address, for fraud signals
-     * @param int|null    $timeout   seconds the service may spend (5–15, server default 15); keep the client
+     * @param int|null    $timeout   seconds the service may spend (5–15, server default 10); keep the client
      *                               `timeout` a few seconds above it
      * @param bool|null   $fresh     true checks again even when the address was checked in the last 12 months
      *

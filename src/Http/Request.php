@@ -22,6 +22,8 @@ final class Request implements \JsonSerializable
      * @param array<string,string> $headers header names in lower case
      * @param string|null          $body    raw body bytes, or null when the request has no body
      * @param float                $timeout  seconds: a hard bound on the whole attempt (connect, send, full answer),
+     *                                       plus `min(size, 4 MiB) / 128 KiB/s` for a body (a bulk list), which the
+     *                                       built-in transport adds and a transport of your own should add too;
      *                                       or, for a transfer, an idle bound (see $transfer)
      * @param bool                 $transfer true for a file upload or a results download: $timeout is then an idle
      *                                       timeout (connecting, or no byte sent or received for that long) with no
@@ -29,8 +31,10 @@ final class Request implements \JsonSerializable
      *                                       an upload's answer head arrives, the idle bound is
      *                                       `timeout + min(size, 4 MiB) / 128 KiB/s` (bytes still draining from the
      *                                       send buffer show no progress)
-     * @param resource|null        $sink     a writable stream for the body of a 2xx answer (a 206 when the request
-     *                                       has a `range` header); the built-in transport writes such a body there
+     * @param resource|null        $sink     a writable stream for the body of a 2xx `text/csv` answer (when the request has a
+     *                                       `range` header, only a 206 whose `Content-Range` is exactly `bytes
+     *                                       <start>-<last>/<total>` and starts where the range starts); the built-in
+     *                                       transport writes such a body there
      *                                       directly and returns an empty body. A transport that ignores it returns
      *                                       the body as usual (the client copies it).
      */

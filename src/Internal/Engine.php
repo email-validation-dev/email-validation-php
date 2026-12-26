@@ -32,6 +32,9 @@ final class Engine
     private const RETRY_STATUSES = [429, 503];
     /** 429 codes where waiting a few seconds cannot help. */
     private const NO_RETRY_CODES = ['key_daily_cap'];
+    /** The header of `bulk->create()` that makes its POST safe to send again. */
+    public const IDEMPOTENCY_KEY = 'idempotency-key';
+    private const CSV = 'text/csv';
     private const JOB_ID = '/^job_[0-9A-Za-z]{22}\z/';
     private const KINDS = [
         400 => InvalidRequestException::class,
@@ -103,13 +106,15 @@ final class Engine
     ): Response {
         $request = $this->buildRequest($method, $path, $query, $json, $body, $contentType, $accept, $headers, $transfer, $sink);
         $sinkSize = $sink === null ? 0 : self::size($sink);
+        $keyed = isset($headers[self::IDEMPOTENCY_KEY]);
         for ($attempt = 0; ; ++$attempt) {
             try {
                 $response = $this->transport->send($request);
             } catch (TransportException $e) {
+                // only a read, or a list with its key, is sent again: another call may already have been applied;
                 // a download that already wrote bytes to its file is never retried (the next call resumes)
                 $wrote = $sink !== null && self::size($sink) !== $sinkSize;
-                if ($method === 'GET' && $attempt < $this->maxRetries && !$wrote) {
+                if (($method === 'GET' || $keyed) && $attempt < $this->maxRetries && !$wrote) {
                     $this->sleep($this->backoff($attempt));
                     continue;
                 }
@@ -117,15 +122,29 @@ final class Engine
                     ? new ConnectionException('The request timed out.', 0, 'timeout', null, null, $e)
                     : new ConnectionException('The API could not be reached.', 0, 'connection_error', null, null, $e);
             }
-            if (($response->status >= 200 && $response->status < 300) || in_array($response->status, $pass, true)) {
+            if ($response->status >= 200 && $response->status < 300) {
+                if ($accept === self::CSV && !self::isCsv($response->header('content-type'))) {
+                    if ($sink !== null) {
+                        ftruncate($sink, $sinkSize); // a transport of your own may have written the page there
+                    }
+                    $response->close();
+                    throw $this->notCsv($response);
+                }
+
+                return $response;
+            }
+            if (in_array($response->status, $pass, true)) {
                 return $response;
             }
             $error = $this->errorFrom($response);
-            if (
-                in_array($response->status, self::RETRY_STATUSES, true)
+            // a 409 with Retry-After: the first upload with this key is still being stored
+            $arriving = $keyed && $response->status === 409 && $error->retryAfter !== null;
+            // a 429 or 503 of a proxy or gateway does not say whether the API got the request: like no answer
+            $ours = $error->errorCode !== 'unexpected_response' && str_starts_with((string) $error->requestId, 'req_');
+            $retryable = in_array($response->status, self::RETRY_STATUSES, true)
                 && !in_array($error->errorCode, self::NO_RETRY_CODES, true)
-                && $attempt < $this->maxRetries
-            ) {
+                && ($ours || $method === 'GET' || $keyed);
+            if (($arriving || $retryable) && $attempt < $this->maxRetries) {
                 $wait = $error->retryAfter ?? $this->backoff($attempt);
                 if ($wait <= $this->maxRetryWait) {
                     $this->sleep((float) $wait);
@@ -134,6 +153,33 @@ final class Engine
             }
             throw $error;
         }
+    }
+
+    /** Whether a `Content-Type` says CSV (parameters and case do not count). */
+    public static function isCsv(?string $contentType): bool
+    {
+        return self::mediaType($contentType) === self::CSV;
+    }
+
+    private static function mediaType(?string $contentType): string
+    {
+        return strtolower(trim(explode(';', (string) $contentType)[0]));
+    }
+
+    /** A 2xx that is not CSV: a proxy's web page must never be taken for the result file. */
+    private function notCsv(Response $response): EmailValidationException
+    {
+        $type = self::mediaType($response->header('content-type'));
+        // any other header text is a stranger's and is not quoted
+        $named = in_array($type, ['text/html', 'text/plain', 'application/json'], true);
+        $said = $named ? $type : ($type === '' ? 'no content type' : 'another type');
+
+        return new EmailValidationException(
+            sprintf('The API answered with something other than CSV (HTTP %d, %s).', $response->status, $said),
+            $response->status,
+            'unexpected_response',
+            $this->headerRequestId($response),
+        );
     }
 
     /**
@@ -145,19 +191,17 @@ final class Engine
      *
      * @return T
      */
-    public function decode(Response $response, callable $factory): mixed
+    public function decode(#[\SensitiveParameter] Response $response, callable $factory): mixed
     {
-        $requestId = $response->header('x-request-id');
-        try {
-            $data = json_decode($response->body(), true, 512, JSON_THROW_ON_ERROR);
-        } catch (\JsonException $e) {
+        $requestId = $this->headerRequestId($response);
+        // the error is made here: no other exception is chained
+        $data = json_decode($response->body(), true);
+        if (json_last_error() !== JSON_ERROR_NONE) {
             throw new EmailValidationException(
                 'The API answered with something other than JSON.',
                 $response->status,
                 'unexpected_response',
                 $requestId,
-                null,
-                $e,
             );
         }
         try {
@@ -165,7 +209,7 @@ final class Engine
                 throw new \UnexpectedValueException('The answer is not a JSON object.');
             }
 
-            return $factory($data);
+            return $factory($this->keyFree($data));
         } catch (\UnexpectedValueException $e) {
             throw new EmailValidationException(
                 'The API answered with JSON in an unexpected shape.',
@@ -173,7 +217,7 @@ final class Engine
                 'unexpected_response',
                 $requestId,
                 null,
-                $e,
+                new \UnexpectedValueException($e->getMessage()), // the message alone
             );
         }
     }
@@ -252,36 +296,48 @@ final class Engine
             'user-agent' => 'email-validation-php/' . Client::SDK_VERSION . ' (PHP ' . PHP_VERSION . ')',
         ];
         if ($json !== null) {
-            try {
-                $body = json_encode($json, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-            } catch (\JsonException $e) {
-                throw new \InvalidArgumentException('The request cannot be encoded as JSON (strings must be UTF-8).', 0, $e);
+            // the error is made here: no other exception is chained
+            $encoded = json_encode($json, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            if ($encoded === false) {
+                throw new \InvalidArgumentException('The request cannot be encoded as JSON (strings must be UTF-8).');
             }
+            $body = $encoded;
             $headers['content-type'] = 'application/json';
         } elseif ($contentType !== null) {
             $headers['content-type'] = $contentType;
         }
         foreach ($extra as $name => $value) {
+            if (preg_match('/[\r\n\0]/', $value) === 1) {
+                throw new \InvalidArgumentException(sprintf('%s must be one line of text.', $name));
+            }
             $headers[strtolower($name)] = $value;
         }
 
         return new Request($method, $url, $headers, $body, $this->timeout, $transfer, $sink);
     }
 
-    /** @param resource $stream */
+    /**
+     * @param resource $stream
+     *
+     * @return int<0, max>
+     */
     private static function size($stream): int
     {
         fflush($stream);
         $stat = fstat($stream);
 
-        return $stat === false ? 0 : $stat['size'];
+        return $stat === false ? 0 : max(0, $stat['size']);
     }
 
-    /** The typed error for a non-2xx answer (its body is read and closed). */
+    /**
+     * The typed error for a non-2xx answer (its body is read and closed). Only our own shapes pass from an answer: a
+     * known code, a request id of ours, a message that holds no run of the key (a broken or hostile proxy in front of
+     * our API could quote back the request it saw).
+     */
     public function errorFrom(Response $response): EmailValidationException
     {
         $status = $response->status;
-        $requestId = $response->header('x-request-id');
+        $requestId = $this->headerRequestId($response);
         $retryAfter = $this->parseRetryAfter($response->header('retry-after'));
         $text = $response->body();
         $kind = self::KINDS[$status] ?? ($status >= 400 && $status < 500 ? InvalidRequestException::class : ServerException::class);
@@ -295,7 +351,10 @@ final class Engine
         $code = $error['code'] ?? null;
         if (is_string($code) && in_array($code, Vocabulary::ERROR_CODES, true)) {
             $message = is_string($error['message'] ?? null) ? $error['message'] : $code;
-            $rid = is_string($error['request_id'] ?? null) ? $error['request_id'] : $requestId;
+            if ($this->sharesKey($message)) {
+                $message = $code;
+            }
+            $rid = $this->requestIdOf($error['request_id'] ?? null) ?? $requestId;
 
             return new $kind($message, $status, $code, $rid, $retryAfter);
         }
@@ -303,13 +362,103 @@ final class Engine
         return new $kind(sprintf('Unexpected HTTP %d from the API.', $status), $status, 'unexpected_response', $requestId, $retryAfter);
     }
 
-    /** IMF-fixdate, RFC 850 or asctime (RFC 9110 §5.6.7), always GMT. Returns a Unix time or null. */
+    /** The `X-Request-Id` of an answer when it is a request id of ours, else null. */
+    public function headerRequestId(Response $response): ?string
+    {
+        return $this->requestIdOf($response->header('x-request-id'));
+    }
+
+    /** True when `$text` holds 12 or more characters of the key in a row: such a value is never kept. */
+    private function sharesKey(string $text): bool
+    {
+        $key = self::string($this->apiKey->reveal());
+        $run = 12;
+        if (strlen($key) < $run) {
+            return $key !== '' && str_contains($text, $key);
+        }
+        for ($i = 0; $i + $run <= strlen($key); ++$i) {
+            if (str_contains($text, substr($key, $i, $run))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** A request id of our shape (`req_` and letters or digits) that holds no run of the key, else null. */
+    private function requestIdOf(mixed $value): ?string
+    {
+        return is_string($value) && preg_match('/\Areq_[A-Za-z0-9]{1,60}\z/', $value) === 1 && !$this->sharesKey($value) ? $value : null;
+    }
+
+    /** A copy of a value without any string that holds a run of the key (dropped from arrays, lists renumbered). */
+    private function withoutKey(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            return $this->sharesKey($value) ? null : $value;
+        }
+        if (!is_array($value)) {
+            return $value;
+        }
+        $copy = [];
+        foreach ($value as $name => $item) {
+            if (is_string($name) && $this->sharesKey($name)) {
+                continue;
+            }
+            $kept = $this->withoutKey($item);
+            if ($kept === null && $item !== null) {
+                continue;
+            }
+            $copy[$name] = $kept;
+        }
+
+        return array_is_list($value) ? array_values($copy) : $copy;
+    }
+
+    /**
+     * A 2xx answer without anything that quotes the key: such a field is dropped, the request id kept only as ours. A
+     * dropped field reads as missing, so the model refuses the answer as `unexpected_response` where the field is
+     * required and reads null where it is optional. The one exception is the reason: one that holds a run of the key
+     * reads `''`, so a check already paid for still gives its result; any other reason is kept as it came, a new one
+     * included (forward compatibility: a new reason never fails a call).
+     *
+     * @param array<mixed> $answer
+     *
+     * @return array<mixed>
+     */
+    private function keyFree(array $answer): array
+    {
+        /** @var array<mixed> $copy */
+        $copy = $this->withoutKey($answer);
+        if (is_string($answer['reason'] ?? null) && !array_key_exists('reason', $copy)) {
+            $copy['reason'] = '';
+        }
+        if (isset($copy['request_id']) && $this->requestIdOf($copy['request_id']) === null) {
+            unset($copy['request_id']);
+        }
+
+        return $copy;
+    }
+
+    /**
+     * IMF-fixdate, RFC 850 or asctime (RFC 9110 §5.6.7), always GMT. Returns a Unix time or null. The day name must be
+     * one, but it is not compared with the date: the date as written is the answer (PHP's own parser would move a
+     * date whose day name is wrong to the next day of that name).
+     */
     private static function parseHttpDate(string $value): ?float
     {
         $value = (string) preg_replace('/\s+/', ' ', $value);
+        $day = '(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)';
+        if (preg_match('/^' . $day . ', (.+)$/i', $value, $m) === 1) {
+            $formats = ['!d M Y H:i:s \G\M\T', '!d-M-y H:i:s \G\M\T'];
+        } elseif (preg_match('/^' . $day . ' (.+)$/i', $value, $m) === 1) {
+            $formats = ['!M j H:i:s Y'];
+        } else {
+            return null;
+        }
         $utc = new \DateTimeZone('UTC');
-        foreach (['!D, d M Y H:i:s \G\M\T', '!l, d-M-y H:i:s \G\M\T', '!D M j H:i:s Y'] as $format) {
-            $date = \DateTimeImmutable::createFromFormat($format, $value, $utc);
+        foreach ($formats as $format) {
+            $date = \DateTimeImmutable::createFromFormat($format, $m[1], $utc);
             $errors = \DateTimeImmutable::getLastErrors();
             if ($date !== false && ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0))) {
                 return (float) $date->getTimestamp();
