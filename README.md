@@ -184,7 +184,7 @@ echo $status->status, ' ', $status->components->api, PHP_EOL; // operational | d
 
 Bulk jobs need a key with the `bulk` scope.
 
-Each block below creates exactly one job and follows that job's id: copy one of them, not several (every `create`
+Each example below creates exactly one job and follows that job's id: copy one of them, not several (every `create`
 is a new job, and a job that starts uses credits).
 
 ```php
@@ -234,7 +234,7 @@ echo $job->status, PHP_EOL;
 This is your own list: the job starts by itself and spends credits, at most one for each address.
 
 Created with `start: false`, a job is analyzed first and then waits in `ready` until you start it: call `start()` once
-it is `ready` (a start while it is still `analyzing` answers `409`), then `wait()`:
+it is `ready` (a start while it is still `analyzing` answers `409`), then `wait()`. First see how many addresses it has:
 
 ```php
 <?php
@@ -255,9 +255,22 @@ if ($draft->status !== 'ready') {
     throw new RuntimeException("not ready: {$draft->status}"); // still analyzing at the deadline, or failed
 }
 
-echo $draft->uniqueEmails, ' addresses to check', PHP_EOL; // review the job here before you start it
-$client->bulk->start($draft->id);
-$job = $client->bulk->wait($draft->id);
+echo $draft->id, ': ', $draft->uniqueEmails, ' addresses to check', PHP_EOL;
+```
+
+Stop here and look at the number: nothing has started, and nothing is charged yet. Starting a list of your own spends
+credits, at most one for each address counted. To start it, use the id printed above:
+
+```php
+<?php
+
+use EmailValidation\Client;
+
+$client = new Client(apiKey: (string) getenv('EV_API_KEY'));
+
+$jobId = 'job_3Fv8QpL2xM7nC1rT9kW4yB'; // the id printed above
+$client->bulk->start($jobId);
+$job = $client->bulk->wait($jobId);
 echo $job->status, PHP_EOL;
 ```
 

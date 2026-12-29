@@ -4,6 +4,13 @@ All notable changes to the PHP SDK. The format follows [Keep a Changelog](https:
 the SDK follows [Semantic Versioning](https://semver.org/): a new vocabulary value, option or operation is a minor
 release; a removed or renamed public symbol is a major one.
 
+## [1.3.0] - 2026-12-29
+
+### Added
+
+- The reason `unspecified` (`Reason::UNSPECIFIED`): an `invalid` address whose exact cause is not known. Its action is
+  `remove`, as for every other `invalid`.
+
 ## [1.2.1] - 2026-12-26
 
 ### Fixed

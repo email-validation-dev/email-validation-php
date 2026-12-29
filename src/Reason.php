@@ -27,6 +27,7 @@ final class Reason
     public const NO_DNS = 'no_dns';
     public const MAILBOX_FULL = 'mailbox_full';
     public const UNROUTABLE = 'unroutable';
+    public const UNSPECIFIED = 'unspecified';
     public const CATCH_ALL = 'catch_all';
     public const ROLE_CATCH_ALL = 'role_catch_all';
     public const FORWARDING_DOMAIN = 'forwarding_domain';
