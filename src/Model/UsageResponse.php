@@ -26,7 +26,7 @@ final class UsageResponse implements \JsonSerializable
     }
 
     /** @param array<mixed> $data */
-    public static function fromArray(array $data): self
+    public static function fromArray(#[\SensitiveParameter] array $data): self
     {
         $groupBy = Decode::string($data, 'group_by');
         $rows = Decode::listOfObjects($data, 'items');

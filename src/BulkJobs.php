@@ -18,7 +18,7 @@ final class BulkJobs
     private const CONTENT_TYPES = ['text/csv', 'text/plain'];
 
     /** @internal created by {@see Client} */
-    public function __construct(private readonly Engine $engine)
+    public function __construct(#[\SensitiveParameter] private readonly Engine $engine)
     {
     }
 
@@ -60,7 +60,7 @@ final class BulkJobs
         ?bool $hasHeader = null,
         ?bool $start = null,
         ?string $webhookEndpointId = null,
-        ?string $idempotencyKey = null,
+        #[\SensitiveParameter] ?string $idempotencyKey = null,
     ): BulkJob {
         if (($emails === null) === ($file === null)) {
             throw new \InvalidArgumentException('Pass exactly one of emails or file.');
@@ -146,7 +146,7 @@ final class BulkJobs
         string|array|null $filter = null,
         ?string $columns = null,
         ?bool $escapeFormulas = null,
-        ?string $range = null,
+        #[\SensitiveParameter] ?string $range = null,
     ): string {
         return $this->fetchResults($jobId, $filter, $columns, $escapeFormulas, $range)->body();
     }
@@ -166,7 +166,7 @@ final class BulkJobs
         string|array|null $filter = null,
         ?string $columns = null,
         ?bool $escapeFormulas = null,
-        ?string $range = null,
+        #[\SensitiveParameter] ?string $range = null,
     ) {
         return $this->fetchResults($jobId, $filter, $columns, $escapeFormulas, $range)->stream();
     }
@@ -356,7 +356,7 @@ final class BulkJobs
      * The total of a `Content-Range: bytes <size>-<last>/<total>` that continues a partial file of `size` bytes, or
      * null when the header is missing, malformed or starts elsewhere.
      */
-    private static function continuedTotal(?string $contentRange, int $size): ?int
+    private static function continuedTotal(#[\SensitiveParameter] ?string $contentRange, int $size): ?int
     {
         if (preg_match('/^bytes ([0-9]+)-([0-9]+)\/([0-9]+)\z/', trim((string) $contentRange), $m) !== 1) {
             return null;
@@ -366,7 +366,7 @@ final class BulkJobs
     }
 
     /** The error for an answer that does not continue, or does not complete, the partial file. */
-    private function mismatch(Response $response): EmailValidationException
+    private function mismatch(#[\SensitiveParameter] Response $response): EmailValidationException
     {
         return new EmailValidationException(
             'The partial download does not match the result file.',
@@ -413,8 +413,13 @@ final class BulkJobs
     }
 
     /** @param string|list<string>|null $filter */
-    private function fetchResults(string $jobId, string|array|null $filter, ?string $columns, ?bool $escapeFormulas, ?string $range): Response
-    {
+    private function fetchResults(
+        string $jobId,
+        string|array|null $filter,
+        ?string $columns,
+        ?bool $escapeFormulas,
+        #[\SensitiveParameter] ?string $range,
+    ): Response {
         $path = '/v1/bulk/' . Engine::checkJobId($jobId) . '/results';
         $query = ['filter' => self::filter($filter), 'columns' => $columns, 'escape_formulas' => $escapeFormulas];
         $ranged = $range !== null && $range !== '';
@@ -427,7 +432,7 @@ final class BulkJobs
         return $response;
     }
 
-    private function rangeRefused(Response $response): InvalidRequestException
+    private function rangeRefused(#[\SensitiveParameter] Response $response): InvalidRequestException
     {
         return new InvalidRequestException(
             'This download cannot be fetched in parts: use filter "all" (or valid, invalid or unknown alone with escapeFormulas false) and columns "original" with a range.',
@@ -443,7 +448,7 @@ final class BulkJobs
      *
      * @param resource $out
      */
-    private static function append(Response $response, $out): int
+    private static function append(#[\SensitiveParameter] Response $response, $out): int
     {
         $in = $response->stream();
         try {
@@ -491,7 +496,7 @@ final class BulkJobs
     }
 
     /** The caller's `Idempotency-Key`, checked, or a new random one for this call. */
-    private static function listKey(?string $given): string
+    private static function listKey(#[\SensitiveParameter] ?string $given): string
     {
         if ($given === null) {
             return bin2hex(random_bytes(16));

@@ -44,7 +44,7 @@ final class Secret
     }
 
     /** @param array<mixed> $data */
-    public function __unserialize(array $data): void
+    public function __unserialize(#[\SensitiveParameter] array $data): void
     {
         throw new \LogicException('This object holds a secret and cannot be unserialized.');
     }

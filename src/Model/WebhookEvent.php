@@ -24,12 +24,12 @@ final class WebhookEvent implements \JsonSerializable
         public readonly string $type,
         /** ISO 8601 UTC. */
         public readonly string $timestamp,
-        public readonly array $data,
+        #[\SensitiveParameter] public readonly array $data,
     ) {
     }
 
     /** @param array<mixed> $data */
-    public static function fromArray(array $data): self
+    public static function fromArray(#[\SensitiveParameter] array $data): self
     {
         $type = $data['type'] ?? null;
         $timestamp = $data['timestamp'] ?? null;

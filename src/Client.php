@@ -27,11 +27,12 @@ use EmailValidation\Model\ValidationResult;
  * charged.
  *
  * Construct it once and reuse it. The API key never appears in `var_dump()`, `print_r()`, `var_export()`,
- * `json_encode()` output or in an exception.
+ * `json_encode()` output or in the message of an exception. PHP can keep the arguments of a call in an exception's trace
+ * (`zend.exception_ignore_args=0`): from PHP 8.2 the key and addresses are hidden there; PHP 8.1 cannot hide them.
  */
 final class Client
 {
-    public const SDK_VERSION = '1.3.0';
+    public const SDK_VERSION = '1.3.1';
 
     /** Bulk jobs: `create`, `get`, `start`, `cancel`, `results`, `resultsStream`, `download`, `wait`. */
     public readonly BulkJobs $bulk;
@@ -57,11 +58,11 @@ final class Client
      */
     public function __construct(
         #[\SensitiveParameter] string $apiKey,
-        ?string $baseUrl = null,
+        #[\SensitiveParameter] ?string $baseUrl = null,
         float $timeout = 30.0,
         int $maxRetries = 2,
         float $maxRetryWait = 10.0,
-        ?TransportInterface $transport = null,
+        #[\SensitiveParameter] ?TransportInterface $transport = null,
         ?callable $sleep = null,
         ?callable $clock = null,
     ) {
@@ -75,6 +76,7 @@ final class Client
         if (
             preg_match('#^(?:https://|http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?(?:/|\z))#', $url) !== 1
             || !self::namesHost($raw)
+            || str_contains($raw, "\0")
         ) {
             throw new \InvalidArgumentException('baseUrl must be an https:// URL (plain http:// only to localhost).');
         }
@@ -112,7 +114,7 @@ final class Client
         return $copy;
     }
 
-    private function adopt(Engine $engine): void
+    private function adopt(#[\SensitiveParameter] Engine $engine): void
     {
         // a copy made without the constructor, so its readonly properties are still unset: PHP allows this once
         $this->engine = $engine; // @phpstan-ignore property.readOnlyAssignNotInConstructor
@@ -124,7 +126,7 @@ final class Client
      * without its user info and port, or the inside of its `[...]`, percent-decoded, must hold a byte other than `.`
      * and `:`, and no space or control character.
      */
-    private static function namesHost(string $url): bool
+    private static function namesHost(#[\SensitiveParameter] string $url): bool
     {
         $rest = substr($url, (int) strpos($url, '://') + 3);
         $authority = substr($rest, 0, strcspn($rest, '/\\?#'));
@@ -168,7 +170,7 @@ final class Client
      */
     public function validate(
         #[\SensitiveParameter] string $email,
-        ?string $ipAddress = null,
+        #[\SensitiveParameter] ?string $ipAddress = null,
         ?int $timeout = null,
         ?bool $fresh = null,
     ): ValidationResult {
@@ -238,7 +240,7 @@ final class Client
     }
 
     /** @param array<mixed> $data */
-    public function __unserialize(array $data): void
+    public function __unserialize(#[\SensitiveParameter] array $data): void
     {
         throw new \LogicException('The client cannot be unserialized.');
     }

@@ -57,12 +57,12 @@ final class Engine
      * @param callable(): float     $clock current Unix time in seconds (for `Retry-After` dates)
      */
     public function __construct(
-        private readonly Secret $apiKey,
-        public readonly string $baseUrl,
+        #[\SensitiveParameter] private readonly Secret $apiKey,
+        #[\SensitiveParameter] public readonly string $baseUrl,
         public readonly float $timeout,
         public readonly int $maxRetries,
         public readonly float $maxRetryWait,
-        private readonly TransportInterface $transport,
+        #[\SensitiveParameter] private readonly TransportInterface $transport,
         callable $sleep,
         callable $clock,
     ) {
@@ -94,12 +94,12 @@ final class Engine
     public function send(
         string $method,
         string $path,
-        array $query = [],
+        #[\SensitiveParameter] array $query = [],
         #[\SensitiveParameter] ?array $json = null,
         #[\SensitiveParameter] ?string $body = null,
         ?string $contentType = null,
         string $accept = 'application/json',
-        array $headers = [],
+        #[\SensitiveParameter] array $headers = [],
         bool $transfer = false,
         mixed $sink = null,
         array $pass = [],
@@ -118,9 +118,10 @@ final class Engine
                     $this->sleep($this->backoff($attempt));
                     continue;
                 }
+                $cause = $this->cause($e);
                 throw $e->isTimeout()
-                    ? new ConnectionException('The request timed out.', 0, 'timeout', null, null, $e)
-                    : new ConnectionException('The API could not be reached.', 0, 'connection_error', null, null, $e);
+                    ? new ConnectionException('The request timed out.', 0, 'timeout', null, null, $cause)
+                    : new ConnectionException('The API could not be reached.', 0, 'connection_error', null, null, $cause);
             }
             if ($response->status >= 200 && $response->status < 300) {
                 if ($accept === self::CSV && !self::isCsv($response->header('content-type'))) {
@@ -156,18 +157,18 @@ final class Engine
     }
 
     /** Whether a `Content-Type` says CSV (parameters and case do not count). */
-    public static function isCsv(?string $contentType): bool
+    public static function isCsv(#[\SensitiveParameter] ?string $contentType): bool
     {
         return self::mediaType($contentType) === self::CSV;
     }
 
-    private static function mediaType(?string $contentType): string
+    private static function mediaType(#[\SensitiveParameter] ?string $contentType): string
     {
         return strtolower(trim(explode(';', (string) $contentType)[0]));
     }
 
     /** A 2xx that is not CSV: a proxy's web page must never be taken for the result file. */
-    private function notCsv(Response $response): EmailValidationException
+    private function notCsv(#[\SensitiveParameter] Response $response): EmailValidationException
     {
         $type = self::mediaType($response->header('content-type'));
         // any other header text is a stranger's and is not quoted
@@ -236,7 +237,7 @@ final class Engine
     }
 
     /** Whole seconds from a `Retry-After` value (digits, or an HTTP date), else null. */
-    public function parseRetryAfter(?string $value): ?int
+    public function parseRetryAfter(#[\SensitiveParameter] ?string $value): ?int
     {
         if ($value === null) {
             return null;
@@ -270,12 +271,12 @@ final class Engine
     private function buildRequest(
         string $method,
         string $path,
-        array $query,
+        #[\SensitiveParameter] array $query,
         #[\SensitiveParameter] ?array $json,
         #[\SensitiveParameter] ?string $body,
         ?string $contentType,
         string $accept,
-        array $extra,
+        #[\SensitiveParameter] array $extra,
         bool $transfer,
         mixed $sink,
     ): Request {
@@ -331,10 +332,10 @@ final class Engine
 
     /**
      * The typed error for a non-2xx answer (its body is read and closed). Only our own shapes pass from an answer: a
-     * known code, a request id of ours, a message that holds no run of the key (a broken or hostile proxy in front of
-     * our API could quote back the request it saw).
+     * known code, a request id of ours, a message that holds neither a run of the key nor an address (a broken or
+     * hostile proxy in front of our API could quote back the request it saw).
      */
-    public function errorFrom(Response $response): EmailValidationException
+    public function errorFrom(#[\SensitiveParameter] Response $response): EmailValidationException
     {
         $status = $response->status;
         $requestId = $this->headerRequestId($response);
@@ -351,7 +352,7 @@ final class Engine
         $code = $error['code'] ?? null;
         if (is_string($code) && in_array($code, Vocabulary::ERROR_CODES, true)) {
             $message = is_string($error['message'] ?? null) ? $error['message'] : $code;
-            if ($this->sharesKey($message)) {
+            if ($this->quotes($message)) {
                 $message = $code;
             }
             $rid = $this->requestIdOf($error['request_id'] ?? null) ?? $requestId;
@@ -362,14 +363,40 @@ final class Engine
         return new $kind(sprintf('Unexpected HTTP %d from the API.', $status), $status, 'unexpected_response', $requestId, $retryAfter);
     }
 
+    /**
+     * What an error of ours keeps of a transport's exception: a new one with the same text for each of its chain, never
+     * the exception itself. That of another HTTP client can hold the request, and its trace the arguments of a transport
+     * that does not hide them. A text with a run of the key or an address is left out.
+     */
+    private function cause(#[\SensitiveParameter] TransportException $e): TransportException
+    {
+        $texts = [];
+        for ($p = $e->getPrevious(); $p !== null && count($texts) < 8; $p = $p->getPrevious()) {
+            $text = $p->getMessage();
+            $texts[] = $this->quotes($text) ? get_debug_type($p) : ($p::class === \RuntimeException::class ? $text : get_debug_type($p) . ': ' . $text);
+        }
+        $previous = null;
+        foreach (array_reverse($texts) as $text) {
+            $previous = new \RuntimeException($text, 0, $previous);
+        }
+
+        return new TransportException($this->quotes($e->getMessage()) ? 'The transport failed.' : $e->getMessage(), $e->isTimeout(), $previous);
+    }
+
+    /** True when `$text` quotes the key or an address: a proxy, or an error of another HTTP client, can hold both. */
+    private function quotes(#[\SensitiveParameter] string $text): bool
+    {
+        return $this->sharesKey($text) || str_contains($text, '@') || str_contains($text, '%40');
+    }
+
     /** The `X-Request-Id` of an answer when it is a request id of ours, else null. */
-    public function headerRequestId(Response $response): ?string
+    public function headerRequestId(#[\SensitiveParameter] Response $response): ?string
     {
         return $this->requestIdOf($response->header('x-request-id'));
     }
 
     /** True when `$text` holds 12 or more characters of the key in a row: such a value is never kept. */
-    private function sharesKey(string $text): bool
+    private function sharesKey(#[\SensitiveParameter] string $text): bool
     {
         $key = self::string($this->apiKey->reveal());
         $run = 12;
@@ -386,13 +413,13 @@ final class Engine
     }
 
     /** A request id of our shape (`req_` and letters or digits) that holds no run of the key, else null. */
-    private function requestIdOf(mixed $value): ?string
+    private function requestIdOf(#[\SensitiveParameter] mixed $value): ?string
     {
         return is_string($value) && preg_match('/\Areq_[A-Za-z0-9]{1,60}\z/', $value) === 1 && !$this->sharesKey($value) ? $value : null;
     }
 
     /** A copy of a value without any string that holds a run of the key (dropped from arrays, lists renumbered). */
-    private function withoutKey(mixed $value): mixed
+    private function withoutKey(#[\SensitiveParameter] mixed $value): mixed
     {
         if (is_string($value)) {
             return $this->sharesKey($value) ? null : $value;
@@ -426,7 +453,7 @@ final class Engine
      *
      * @return array<mixed>
      */
-    private function keyFree(array $answer): array
+    private function keyFree(#[\SensitiveParameter] array $answer): array
     {
         /** @var array<mixed> $copy */
         $copy = $this->withoutKey($answer);
@@ -445,7 +472,7 @@ final class Engine
      * one, but it is not compared with the date: the date as written is the answer (PHP's own parser would move a
      * date whose day name is wrong to the next day of that name).
      */
-    private static function parseHttpDate(string $value): ?float
+    private static function parseHttpDate(#[\SensitiveParameter] string $value): ?float
     {
         $value = (string) preg_replace('/\s+/', ' ', $value);
         $day = '(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)';
@@ -455,6 +482,9 @@ final class Engine
             $formats = ['!M j H:i:s Y'];
         } else {
             return null;
+        }
+        if (str_contains($m[1], "\0")) {
+            return null; // createFromFormat() would throw, with the header in its trace
         }
         $utc = new \DateTimeZone('UTC');
         foreach ($formats as $format) {
@@ -468,7 +498,7 @@ final class Engine
         return null;
     }
 
-    private static function string(mixed $value): string
+    private static function string(#[\SensitiveParameter] mixed $value): string
     {
         return is_string($value) ? $value : '';
     }
@@ -478,7 +508,7 @@ final class Engine
     {
         return [
             'apiKey' => '[redacted]',
-            'baseUrl' => $this->baseUrl,
+            'baseUrl' => preg_replace('~//[^/?#]*@~', '//[redacted]@', $this->baseUrl),
             'timeout' => $this->timeout,
             'maxRetries' => $this->maxRetries,
             'maxRetryWait' => $this->maxRetryWait,

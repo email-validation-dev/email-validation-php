@@ -33,8 +33,8 @@ final class Webhook
      * @throws WebhookVerificationException
      */
     public static function verify(
-        string $payload,
-        array $headers,
+        #[\SensitiveParameter] string $payload,
+        #[\SensitiveParameter] array $headers,
         #[\SensitiveParameter] string $secret,
         int $tolerance = Vocabulary::DEFAULT_WEBHOOK_TOLERANCE,
         ?int $now = null,
@@ -75,8 +75,12 @@ final class Webhook
      *
      * @throws WebhookVerificationException when the secret is empty or not valid
      */
-    public static function sign(string $msgId, int $timestamp, string $payload, #[\SensitiveParameter] string $secret): string
-    {
+    public static function sign(
+        string $msgId,
+        int $timestamp,
+        #[\SensitiveParameter] string $payload,
+        #[\SensitiveParameter] string $secret,
+    ): string {
         $digest = hash_hmac('sha256', $msgId . '.' . $timestamp . '.' . $payload, self::key($secret), true);
 
         return 'v1,' . base64_encode($digest);
@@ -96,7 +100,7 @@ final class Webhook
     }
 
     /** Strict standard base64 (RFC 4648 §4, padded): null when the text is not valid base64. */
-    private static function base64(string $text): ?string
+    private static function base64(#[\SensitiveParameter] string $text): ?string
     {
         if ($text === '' || strlen($text) % 4 !== 0 || preg_match(self::BASE64, $text) !== 1) {
             return null;
@@ -107,7 +111,7 @@ final class Webhook
     }
 
     /** Any JSON object is the event, whatever its fields (forward compatible); anything else is "not JSON". */
-    private static function event(string $payload): WebhookEvent
+    private static function event(#[\SensitiveParameter] string $payload): WebhookEvent
     {
         try {
             $object = json_decode($payload, false, 512, JSON_THROW_ON_ERROR); // objects stay objects: `{}` is not `[]`
@@ -129,7 +133,7 @@ final class Webhook
      *
      * @param array<mixed> $headers
      */
-    private static function header(array $headers, string $name): ?string
+    private static function header(#[\SensitiveParameter] array $headers, string $name): ?string
     {
         $server = 'http_' . str_replace('-', '_', $name);
         $values = [$name => [], $server => []];
@@ -139,7 +143,11 @@ final class Webhook
                 continue;
             }
             if (is_array($value)) {
-                $values[$key][] = implode(' ', array_map(static fn (mixed $v): string => is_scalar($v) ? (string) $v : '', $value));
+                $texts = [];
+                foreach ($value as $item) {
+                    $texts[] = is_scalar($item) ? (string) $item : '';
+                }
+                $values[$key][] = implode(' ', $texts);
             } elseif (is_scalar($value)) {
                 $values[$key][] = (string) $value;
             } else {

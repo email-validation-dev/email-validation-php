@@ -18,5 +18,5 @@ namespace EmailValidation\Http;
 interface TransportInterface
 {
     /** @throws TransportException when no HTTP answer arrived */
-    public function send(Request $request): Response;
+    public function send(#[\SensitiveParameter] Request $request): Response;
 }

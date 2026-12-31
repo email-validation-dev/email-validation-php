@@ -355,7 +355,7 @@ Branch on the class or on `errorCode`, never on the message (it is for people an
 | `getMessage()` | the API's message, or the SDK's text |
 | `requestId` / `getRequestId()` | our id for the request: quote it to support |
 | `retryAfter` / `getRetryAfter()` | whole seconds from `Retry-After`, or null |
-| `getPrevious()` | the underlying transport error, when there is one |
+| `getPrevious()` | the text of the underlying transport error, when there is one |
 
 `getCode()` (PHP's integer code) holds the HTTP status too.
 
@@ -596,7 +596,7 @@ final class GuzzleTransport implements TransportInterface
     {
     }
 
-    public function send(Request $request): Response
+    public function send(#[\SensitiveParameter] Request $request): Response
     {
         $curl = $request->method === 'GET' ? [] : [CURLOPT_FRESH_CONNECT => true, CURLOPT_FORBID_REUSE => true];
         if ($request->transfer) { // an idle bound instead of a total one (see Retries, timeouts and cancellation)
@@ -623,14 +623,21 @@ final class GuzzleTransport implements TransportInterface
 }
 ```
 
-Pass the Guzzle client without retry middleware: `new GuzzleTransport(new \GuzzleHttp\Client())`.
+Pass the Guzzle client without retry middleware: `new GuzzleTransport(new \GuzzleHttp\Client())`. Of an exception given as
+`previous`, the SDK keeps only the class and the message.
 
 ## Privacy
 
-The API key travels only in the `Authorization` header. It never appears in a URL, an exception, a stack trace, or
-the `var_dump()` / `print_r()` / `var_export()` / `json_encode()` output of the client or a request, and the client
-cannot be serialized. Checked addresses and uploaded lists are kept out of exception traces too (`#[\SensitiveParameter]`,
-from PHP 8.2). The SDK writes nothing to output and has no telemetry.
+The API key travels only in the `Authorization` header. It never appears in a URL, in the message of an exception, or in
+the `var_dump()` / `print_r()` / `var_export()` / `json_encode()` output of the client, a request or an answer; none of
+the three can be serialized.
+
+PHP can keep the arguments of each call in the trace of an exception (`zend.exception_ignore_args`, off unless your
+`php.ini` turns it on). From PHP 8.2 the SDK's own functions hide the key, addresses, lists, requests and answers there
+(`#[\SensitiveParameter]`). PHP 8.1 does not know that attribute: on it, set `zend.exception_ignore_args = On` where
+traces are logged or sent to an error tracker. Functions of your own, a transport for example, need the attribute too.
+
+The SDK writes nothing to output and has no telemetry.
 
 ## Licence
 

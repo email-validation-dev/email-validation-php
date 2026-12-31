@@ -14,7 +14,7 @@ final class UsageTotals implements \JsonSerializable
     }
 
     /** @param array<mixed> $data */
-    public static function fromArray(array $data): self
+    public static function fromArray(#[\SensitiveParameter] array $data): self
     {
         return new self(Decode::int($data, 'credits_used'), StatusCounts::fromArray(Decode::object($data, 'by_status')));
     }

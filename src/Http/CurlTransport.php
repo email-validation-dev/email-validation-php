@@ -66,7 +66,7 @@ final class CurlTransport implements TransportInterface
      * @throws \InvalidArgumentException when an option the transport relies on (or `CURLOPT_VERBOSE`) is passed, or one
      *                                   that this server's cURL does not accept
      */
-    public function __construct(private readonly array $curlOptions = [])
+    public function __construct(#[\SensitiveParameter] private readonly array $curlOptions = [])
     {
         foreach (array_keys($curlOptions) as $option) {
             if (in_array($option, self::RESERVED, true)) {
@@ -84,16 +84,23 @@ final class CurlTransport implements TransportInterface
      *
      * @param array<int, mixed> $options
      */
-    private static function apply(\CurlHandle $handle, array $options): void
+    private static function apply(\CurlHandle $handle, #[\SensitiveParameter] array $options): void
     {
         foreach ($options as $option => $value) {
-            if (!curl_setopt($handle, $option, $value)) {
+            try {
+                $set = curl_setopt($handle, $option, $value);
+            } catch (\Throwable) {
+                // also a warning that an error handler throws; not chained: its trace holds the value, which can be a
+                // proxy's password
+                $set = false;
+            }
+            if (!$set) {
                 throw new \InvalidArgumentException(sprintf('cURL option %d is not accepted by this server\'s cURL.', $option));
             }
         }
     }
 
-    public function send(Request $request): Response
+    public function send(#[\SensitiveParameter] Request $request): Response
     {
         $handle = curl_init(); // one per request: no connection is kept
         if ($handle === false) {
@@ -120,6 +127,7 @@ final class CurlTransport implements TransportInterface
         $ranged = $request->header('range') !== null;
         $target = null;
         $refused = false;
+        $unwritten = '';
         $size = $body === null ? 0 : strlen($body);
         $headSeen = false;
 
@@ -134,7 +142,7 @@ final class CurlTransport implements TransportInterface
             // never a reused connection, so libcurl has no dead connection to "retry" a request on
             CURLOPT_FRESH_CONNECT => true,
             CURLOPT_FORBID_REUSE => true,
-            CURLOPT_HEADERFUNCTION => static function (\CurlHandle $ch, string $line) use (&$headers, &$headSeen, $size): int {
+            CURLOPT_HEADERFUNCTION => static function (\CurlHandle $ch, #[\SensitiveParameter] string $line) use (&$headers, &$headSeen, $size): int {
                 $trimmed = trim($line);
                 if (str_starts_with($trimmed, 'HTTP/')) {
                     $headers = []; // a new answer (after 100 Continue or a proxy CONNECT)
@@ -150,7 +158,7 @@ final class CurlTransport implements TransportInterface
 
                 return strlen($line);
             },
-            CURLOPT_WRITEFUNCTION => static function (\CurlHandle $ch, string $data) use ($spool, $sink, $ranged, $request, &$headers, &$target, &$refused): int {
+            CURLOPT_WRITEFUNCTION => static function (\CurlHandle $ch, #[\SensitiveParameter] string $data) use ($spool, $sink, $ranged, $request, &$headers, &$target, &$refused, &$unwritten): int {
                 if ($target === null) { // the first body bytes: the final answer's status and head are known
                     $status = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
                     if ($sink !== null && $status >= 200 && $status < 300 && !Engine::isCsv($headers['content-type'] ?? null)) {
@@ -170,7 +178,13 @@ final class CurlTransport implements TransportInterface
                     }
                     $target = $sink !== null && ($ranged ? $status === 206 : ($status >= 200 && $status < 300)) ? $sink : $spool;
                 }
-                $written = fwrite($target, $data);
+                // quiet: an error handler that throws would keep these rows in the arguments of its trace; the reason
+                // (a full disk) goes into the error instead
+                error_clear_last();
+                $written = @fwrite($target, $data);
+                if ($written !== strlen($data)) {
+                    $unwritten = error_get_last()['message'] ?? '';
+                }
 
                 return $written === false ? 0 : $written;
             },
@@ -227,7 +241,7 @@ final class CurlTransport implements TransportInterface
             throw new TransportException(
                 $timedOut ? 'The request timed out.' : ($errno === CURLE_WRITE_ERROR ? 'The answer could not be written.' : 'The API could not be reached.'),
                 $timedOut,
-                new \RuntimeException(sprintf('cURL error %d: %s', $errno, $error)),
+                new \RuntimeException(sprintf('cURL error %d: %s', $errno, $unwritten === '' ? $error : $error . ' (' . $unwritten . ')')),
             );
         }
         $status = curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
@@ -241,7 +255,7 @@ final class CurlTransport implements TransportInterface
      * request's open range (`bytes=<start>-`) starts, `last >= start` and `total > last`: checked before any byte is
      * written into the sink.
      */
-    private static function continues(Request $request, string $contentRange): bool
+    private static function continues(#[\SensitiveParameter] Request $request, #[\SensitiveParameter] string $contentRange): bool
     {
         if (preg_match('/^bytes=([0-9]+)-/', (string) $request->header('range'), $asked) !== 1
             || preg_match('/^bytes ([0-9]+)-([0-9]+)\/([0-9]+)\z/', trim($contentRange), $sent) !== 1) {

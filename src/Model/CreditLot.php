@@ -17,7 +17,7 @@ final class CreditLot implements \JsonSerializable
     }
 
     /** @param array<mixed> $data */
-    public static function fromArray(array $data): self
+    public static function fromArray(#[\SensitiveParameter] array $data): self
     {
         return new self(Decode::int($data, 'remaining'), Decode::string($data, 'expires_at'));
     }

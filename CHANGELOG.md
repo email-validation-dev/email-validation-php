@@ -4,6 +4,17 @@ All notable changes to the PHP SDK. The format follows [Keep a Changelog](https:
 the SDK follows [Semantic Versioning](https://semver.org/): a new vocabulary value, option or operation is a minor
 release; a removed or renamed public symbol is a major one.
 
+## [1.3.1] - 2026-12-31
+
+### Changed
+
+- `Response` objects refuse `serialize()`, like `Request` objects: store the status and the body instead.
+- `getPrevious()` of a connection error gives the class and the message of a transport's exception, not that exception.
+
+### Fixed
+
+- Security fixes. Please update to 1.3.1.
+
 ## [1.3.0] - 2026-12-29
 
 ### Added

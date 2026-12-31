@@ -15,15 +15,15 @@ final class ValidationResult implements \JsonSerializable
 {
     public function __construct(
         /** The normalised address. */
-        public readonly string $email,
+        #[\SensitiveParameter] public readonly string $email,
         /** `valid`, `invalid`, `catch_all`, `unknown` or `disposable`. */
         public readonly string $status,
         public readonly string $reason,
         /** `send`, `send_with_caution`, `remove` or `retry_later`. */
         public readonly string $action,
-        public readonly ?string $account,
-        public readonly ?string $domain,
-        public readonly ?string $didYouMean,
+        #[\SensitiveParameter] public readonly ?string $account,
+        #[\SensitiveParameter] public readonly ?string $domain,
+        #[\SensitiveParameter] public readonly ?string $didYouMean,
         public readonly ?bool $freeEmail,
         public readonly ?bool $roleAccount,
         public readonly ?bool $disposable,
@@ -41,7 +41,7 @@ final class ValidationResult implements \JsonSerializable
     }
 
     /** @param array<mixed> $data */
-    public static function fromArray(array $data): self
+    public static function fromArray(#[\SensitiveParameter] array $data): self
     {
         return new self(
             Decode::string($data, 'email'),

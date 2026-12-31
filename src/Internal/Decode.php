@@ -13,7 +13,7 @@ namespace EmailValidation\Internal;
 final class Decode
 {
     /** @param array<mixed> $data */
-    public static function string(array $data, string $key): string
+    public static function string(#[\SensitiveParameter] array $data, string $key): string
     {
         $value = $data[$key] ?? null;
         if (!is_string($value)) {
@@ -24,7 +24,7 @@ final class Decode
     }
 
     /** @param array<mixed> $data */
-    public static function nullableString(array $data, string $key): ?string
+    public static function nullableString(#[\SensitiveParameter] array $data, string $key): ?string
     {
         $value = $data[$key] ?? null;
         if ($value !== null && !is_string($value)) {
@@ -35,7 +35,7 @@ final class Decode
     }
 
     /** @param array<mixed> $data */
-    public static function int(array $data, string $key): int
+    public static function int(#[\SensitiveParameter] array $data, string $key): int
     {
         $value = $data[$key] ?? null;
         if (!is_int($value)) {
@@ -46,7 +46,7 @@ final class Decode
     }
 
     /** @param array<mixed> $data */
-    public static function nullableInt(array $data, string $key): ?int
+    public static function nullableInt(#[\SensitiveParameter] array $data, string $key): ?int
     {
         $value = $data[$key] ?? null;
         if ($value !== null && !is_int($value)) {
@@ -57,7 +57,7 @@ final class Decode
     }
 
     /** @param array<mixed> $data */
-    public static function nullableBool(array $data, string $key): ?bool
+    public static function nullableBool(#[\SensitiveParameter] array $data, string $key): ?bool
     {
         $value = $data[$key] ?? null;
         if ($value !== null && !is_bool($value)) {
@@ -72,7 +72,7 @@ final class Decode
      *
      * @return array<mixed>
      */
-    public static function object(array $data, string $key): array
+    public static function object(#[\SensitiveParameter] array $data, string $key): array
     {
         $value = $data[$key] ?? null;
         if (!is_array($value)) {
@@ -87,7 +87,7 @@ final class Decode
      *
      * @return list<array<mixed>>
      */
-    public static function listOfObjects(array $data, string $key): array
+    public static function listOfObjects(#[\SensitiveParameter] array $data, string $key): array
     {
         $value = $data[$key] ?? null;
         if (!is_array($value) || !array_is_list($value)) {

@@ -40,7 +40,7 @@ final class Request implements \JsonSerializable
      */
     public function __construct(
         public readonly string $method,
-        public readonly string $url,
+        #[\SensitiveParameter] public readonly string $url,
         #[\SensitiveParameter] array $headers,
         #[\SensitiveParameter] ?string $body,
         public readonly float $timeout,
